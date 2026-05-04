@@ -1,122 +1,95 @@
+/******************** Go-Back-N ********************/
+/************ Yuwei ZHAO (2025-12-04) ************/
+
 package com.ouc.tcp.test;
 
-import com.ouc.tcp.client.Client;
 import com.ouc.tcp.client.TCP_Sender_ADT;
 import com.ouc.tcp.client.UDT_RetransTask;
 import com.ouc.tcp.client.UDT_Timer;
 import com.ouc.tcp.message.*;
-import com.ouc.tcp.tool.TCP_TOOL;
 
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-
-/**
- * RDT3.0 Timer
- *
- * @author czy
- */
 public class TCP_Sender extends TCP_Sender_ADT {
+    private TCP_PACKET tcpPack; // The TCP data packet to be sent
+    private volatile int flag = 1;
 
-    /**
-     * 待发送的TCP数据报
-     */
-    private TCP_PACKET tcpPack;
-    /**
-     * 检测丢包的定时器
-     */
-    private UDT_Timer timer;
+    private SenderSlidingWindow window = new SenderSlidingWindow(this.client);
 
-    /**
-     * 重写定时器任务以打印超时事件
-     */
-    static class RetransTask extends UDT_RetransTask{
-        private final Client senderClient;
-        private final TCP_PACKET reTransPacket;
-
-        public RetransTask(Client client, TCP_PACKET packet) {
-            super(client, packet);
-            this.senderClient = client;
-            this.reTransPacket = packet;
-        }
-
-        @Override
-        public void run() {
-            System.out.println("[!] Time exceeded.");
-            this.senderClient.send(this.reTransPacket);
-        }
-    }
-
+    /* Constructor Func */
     public TCP_Sender() {
-        super();
-        super.initTCP_Sender(this);
+        super(); // Call the constructor of the superclass
+        super.initTCP_Sender(this); // Initialize the TCP receiver side
     }
 
-    /**
-     * 封装应用层数据，产生TCP数据报
-     *
-     * @param dataIndex 数据序号（不是包号
-     * @param appData   应用层数据
-     */
     @Override
-    public void rdt_send(int dataIndex, int[] appData) {
-        tcpH.setTh_seq(dataIndex * appData.length + 1);//包序号设置为字节流号
-        tcpS.setData(appData);
-        tcpPack = new TCP_PACKET(tcpH, tcpS, destinAddr);
-        tcpH.setTh_sum(CheckSum.computeChkSum(tcpPack));
-        tcpPack.setTcpH(tcpH);
-        udt_send(tcpPack);
+    public void rdt_send(int dataIndex, int[] appData) { // Reliable transmission (application layer call): Encapsulate application layer data and generate TCP data packets; Need to be revised
+        // Generate the TCP data packet (set the sequence number, data field, and checksum), and pay attention to the order of packaging
+        this.tcpH.setTh_seq(dataIndex * appData.length + 1); // Set the package number to the byte stream number
+        this.tcpS.setData(appData);
+        this.tcpPack = new TCP_PACKET(this.tcpH, this.tcpS, this.destinAddr);
 
-        //RDT3.0 设置定时器任务，非阻塞
-        timer = new UDT_Timer();
-        RetransTask reTrans = new RetransTask(client, tcpPack);
-        timer.schedule(reTrans,3000,3000);
+        this.tcpH.setTh_sum(CheckSum.computeChkSum(this.tcpPack));
+        this.tcpPack.setTcpH(this.tcpH);
 
-        waitACK();
+        if (this.window.isFull()) {
+            System.out.println();
+            System.out.println("Sliding Window Full");
+            System.out.println();
+
+            this.flag = 0;
+        }
+        while (this.flag == 0) ;
+
+        try {
+            this.window.putPacket(this.tcpPack.clone());
+        } catch (CloneNotSupportedException e) {
+            e.printStackTrace();
+        }
+
+        // Send TCP data packet
+        udt_send(this.tcpPack);
+        // this.flag = 0;
+
+        // Wait for the ACK message
+        // waitACK();
+        // while (this.flag == 0) ;
     }
 
-    /**
-     * 不可靠发送：通过不可靠传输信道发送
-     * !!仅需修改错误标志!!
-     *
-     * @param stcpPack 将打包好的TCP数据报
-     */
     @Override
-    public void udt_send(TCP_PACKET stcpPack) {
-        tcpH.setTh_eflag((byte) 4); // RDT3.0: 位错+丢包
-        client.send(stcpPack);
+    public void udt_send(TCP_PACKET stcpPack) { // Unreliable transmission - Send the packaged TCP data packet through an unreliable transmission channel; only the error flag needs to be modified.
+        /*
+            <- Error control flag Setting ->
+            - eFlag = 0: Channel error-free
+            - eFlag = 1: Only errors
+            - eFlag = 2: Only packet loss
+            - eFlag = 3: Only delay
+            - eFlag = 4: Errors / Packet loss
+            - eFlag = 5: Errors / Delay
+            - eFlag = 6: Packet loss / Delay
+            - eFlag = 7: Errors / Packet loss / Delay
+        */
+        this.tcpH.setTh_eflag((byte) 7);
+
+        // Send data packet
+        this.client.send(stcpPack);
     }
 
-    /**
-     * 循环检查ackQueue, 收到ACK则检查是否正确，正确则退出循环，错误则重传
-     */
     @Override
-    public void waitACK() {
-        while (true) {
-            if (!ackQueue.isEmpty()) {
-                int currentAck = ackQueue.poll();
-                int pack_seq = tcpPack.getTcpH().getTh_seq();
-                if (currentAck == pack_seq) {
-                    System.out.println("[+] Finished: " + pack_seq);
-                    //RDT3.0 定时器撤销
-                    timer.cancel();
-                    break;
-                } else {
-                    System.out.println("[+] Retransmit: " + pack_seq);
-                    udt_send(tcpPack);
-                }
+    public void waitACK() { } // Meaningless
+
+    @Override
+    public void recv(TCP_PACKET recvPack) { // Received ACK message: Check the checksum, insert the confirmation number into the ack queue; The confirmation number for NACK is -1; No modification is required.
+        if (CheckSum.computeChkSum(recvPack) == recvPack.getTcpH().getTh_sum()) {
+            System.out.println();
+            System.out.println("Receive ACK Number: " + recvPack.getTcpH().getTh_ack());
+            System.out.println();
+
+            this.window.receiveACK((recvPack.getTcpH().getTh_ack() - 1) / 100);
+            if (!this.window.isFull()) {
+                this.flag = 1;
             }
         }
-    }
 
-    /**
-     * 检查校验和，将确认号插入ack队列
-     * !!不需要修改!!
-     *
-     * @param recvPack 接收到ACK报文
-     */
-    @Override
-    public void recv(TCP_PACKET recvPack) {
-        ackQueue.add(recvPack.getTcpH().getTh_ack());
-//        System.out.println("[+] ackQueue: " + ackQueue);
+        // Process the ACK message
+        // waitACK();
     }
 }

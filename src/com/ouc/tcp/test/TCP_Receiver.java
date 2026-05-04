@@ -1,98 +1,95 @@
+/******************** Go-Back-N ********************/
+/************ Yuwei ZHAO (2025-12-04) ************/
+
 package com.ouc.tcp.test;
+
+import com.ouc.tcp.client.TCP_Receiver_ADT;
+import com.ouc.tcp.message.*;
 
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 
-import com.ouc.tcp.client.TCP_Receiver_ADT;
-import com.ouc.tcp.message.*;
-
-
-/**
- * RDT2.2 ACK可能出错；消除NAK
- * @author czy
- */
 public class TCP_Receiver extends TCP_Receiver_ADT {
+    private TCP_PACKET ackPack; // Reply to ACK message segment
+    private int expectedSequence = 0;
 
-    /**
-     * 序列号
-     */
-    private int seq;
-
+    /* Constructor Func */
     public TCP_Receiver() {
-        super();
-        super.initTCP_Receiver(this);
+        super(); // Call the constructor of the superclass
+        super.initTCP_Receiver(this); // Initialize the TCP receiver side
     }
 
-    /**
-     * 检查校验码，生成ACK/NAK，交付数据
-     *
-     * @param recvPack 收到的包
-     */
     @Override
     public void rdt_recv(TCP_PACKET recvPack) {
-        TCP_PACKET ackPack; //回复的ACK报文段
+        // Received data packet - Check the checksum, and set the reply ACK message segment
         if (CheckSum.computeChkSum(recvPack) == recvPack.getTcpH().getTh_sum()) {
-            tcpH.setTh_ack(recvPack.getTcpH().getTh_seq()); //ACK
-            ackPack = new TCP_PACKET(tcpH, tcpS, recvPack.getSourceAddr());
-            tcpH.setTh_sum(CheckSum.computeChkSum(ackPack));
-            reply(ackPack);
-            //System.out.println("[*] seq now:" + seq);
-            //System.out.println("[*] seq recv:" + recvPack.getTcpH().getTh_seq());
-            //将接收到的正确有序的数据插入data队列，准备交付
-            if (recvPack.getTcpH().getTh_seq() != seq) {
-                dataQueue.add(recvPack.getTcpS().getData());
-                seq = recvPack.getTcpH().getTh_seq(); // update seq
-            } else {
-                System.out.println("[!] seq repeated!");
+            int currentSequence = (recvPack.getTcpH().getTh_seq() - 1) / 100;
+            if (this.expectedSequence == currentSequence) {
+                this.tcpH.setTh_ack(recvPack.getTcpH().getTh_seq());
+                this.ackPack = new TCP_PACKET(this.tcpH, this.tcpS, recvPack.getSourceAddr());
+                this.tcpH.setTh_sum(CheckSum.computeChkSum(this.ackPack));
+
+                System.out.println();
+                System.out.println("ACK: " + recvPack.getTcpH().getTh_seq());
+                System.out.println();
+
+                // Reply to ACK message segment
+                reply(this.ackPack);
+
+                this.expectedSequence += 1;
+
+                // Insert the received correct and ordered data into the data queue, preparing for delivery
+                this.dataQueue.add(recvPack.getTcpS().getData());
+
+                // Deliver data (per 20 sets of data)
+                if (this.dataQueue.size() == 20)
+                    deliver_data();
             }
-        } else {
-            System.out.println("[!] check sum failed!");
-            tcpH.setTh_ack(seq); // duplicateACK
-            ackPack = new TCP_PACKET(tcpH, tcpS, recvPack.getSourceAddr());
-            tcpH.setTh_sum(CheckSum.computeChkSum(ackPack));
-            reply(ackPack);
         }
-        //交付数据（每20组数据交付一次）
-        if (dataQueue.size() == 20) deliver_data();
     }
 
-    /**
-     * 交付数据（将数据写入文件）
-     * !!不需要修改!!
-     */
     @Override
-    public void deliver_data() {
-        File fw = new File("recvData.txt");
-        BufferedWriter writer;
+    public void deliver_data() { // Deliver data (write data to file); no modifications required
+        // Check the `this.dataQueue` and write the data to the file
         try {
-            writer = new BufferedWriter(new FileWriter(fw, true));
-            //循环检查data队列中是否有新交付数据
-            while (!dataQueue.isEmpty()) {
-                int[] data = dataQueue.poll();
-                //将数据写入文件
-                for (int datum : data) {
-                    writer.write(datum + "\n");
+            File file = new File("recvData.txt");
+            BufferedWriter writer = new BufferedWriter(new FileWriter(file, true));
+
+            while (!this.dataQueue.isEmpty()) {
+                int[] data = this.dataQueue.poll();
+
+                // Write data to a file
+                for (int i = 0; i < data.length; i++) {
+                    writer.write(data[i] + "\n");
                 }
-                writer.flush();        //清空输出缓存
+
+                writer.flush(); // Clear out caches
             }
+
             writer.close();
         } catch (IOException e) {
             e.printStackTrace();
         }
     }
 
-    /**
-     * 回复ACK报文段
-     * !!仅需修改错误标志!!
-     *
-     * @param replyPack 返回包
-     */
     @Override
-    public void reply(TCP_PACKET replyPack) {
-        tcpH.setTh_eflag((byte) 4); // RDT3.0: 位错+丢包
-        client.send(replyPack);
-    }
+    public void reply(TCP_PACKET replyPack) { // Reply to the ACK message segment
+        /*
+            <- Error control flag Setting ->
+            - eFlag = 0: Channel error-free
+            - eFlag = 1: Only errors
+            - eFlag = 2: Only packet loss
+            - eFlag = 3: Only delay
+            - eFlag = 4: Errors / Packet loss
+            - eFlag = 5: Errors / Delay
+            - eFlag = 6: Packet loss / Delay
+            - eFlag = 7: Errors / Packet loss / Delay
+        */
+        this.tcpH.setTh_eflag((byte) 7);
 
+        // Send data packet
+        this.client.send(replyPack);
+    }
 }
